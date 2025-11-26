@@ -1,0 +1,47 @@
+# GRT Model Training Configuration for 3D Occupancy Mapping
+
+# Paths
+paths:
+  data_root: "./processed_indoor_optimized"
+  output_dir: "results"
+
+# Logging
+logging:
+  use_wandb: true
+  wandb_project: "grt-3d-occupancy"
+  key: ""
+
+# Training Hyperparameters
+training:
+  epochs: 100
+  batch_size: 32  # Batch size per GPU (GRT is memory intensive)
+  learning_rate: 1.0e-4
+  weight_decay: 1.0e-2
+  max_grad_norm: 1.0  # Gradient clipping
+  num_workers: 4
+  seed: 42
+  mixed_precision: "bf16"  # Options: "no", "fp16", "bf16"
+  gradient_accumulation_steps: 4
+
+# Data Configuration
+data:
+  frame_skip: 2  # Sample every N frames (1 = use all frames)
+
+# Loss Configuration
+loss:
+  range_weighted: true  # Apply r² weighting for polar cell size
+  positive_weight: 64.0  # Weight for occupied voxels (64x more than unoccupied)
+  focal_loss_gamma: 0.0  # 0.0 = use BCE, >0.0 = use focal loss
+
+# Model Configuration (GRT-Small)
+# Architecture is fixed in grt_model.py:
+# - Input: [B, 64, 8, 2, 256, 2] (doppler, azimuth, elevation, range, channels)
+# - Output: [B, 64, 128, 64] (elevation, azimuth, range)
+# - Parameters: ~29M
+model:
+  name: "GRT-Small"
+  description: "GRT model for 3D occupancy mapping"
+
+# Visualization
+visualization:
+  num_samples: 4  # Number of samples to visualize per validation
