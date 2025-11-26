@@ -37,6 +37,7 @@ def process_single_frame(args):
         process_camera,
         lidar_max_depth,
         lidar_output_size,
+        radar_use_doppler,
     ) = args
     result = {
         "success": True,
@@ -87,8 +88,10 @@ def process_single_frame(args):
             with open(iq_path, "rb") as f:
                 f.seek(offset)
                 frame_data = f.read(frame_size)
-                radar_iq = np.frombuffer(frame_data, dtype=iq_dtype).reshape(iq_shape)
-            amplitude, phase = process_radar_spectrum(radar_iq)
+                radar_iiqq = np.frombuffer(frame_data, dtype=iq_dtype).reshape(iq_shape)
+            amplitude, phase = process_radar_spectrum(
+                radar_iiqq, use_doppler=radar_use_doppler
+            )
             phase_normalized = phase / np.pi
             result["radar_amp"] = amplitude.astype(np.float32)
             result["radar_phase"] = phase_normalized.astype(np.float32)
@@ -170,6 +173,7 @@ class IQ1MProcessorOptimized:
         process_camera=True,
         lidar_max_depth=11200.0,
         lidar_output_size=None,
+        radar_use_doppler=True,
     ):
         """
         Initialize optimized processor with per-modality control.
@@ -183,6 +187,7 @@ class IQ1MProcessorOptimized:
             process_camera: Whether to process camera data
             lidar_max_depth: Maximum depth for lidar normalization (mm)
             lidar_output_size: Target size for lidar depth (H, W), None = keep original
+            radar_use_doppler: Whether to use doppler FFT in radar processing (default: True)
         """
         self.split = split
         self.structure = {}
@@ -191,6 +196,7 @@ class IQ1MProcessorOptimized:
         self.process_camera = process_camera
         self.lidar_max_depth = lidar_max_depth
         self.lidar_output_size = lidar_output_size
+        self.radar_use_doppler = radar_use_doppler
 
         # Set output directory
         if output_root is None:
@@ -211,6 +217,8 @@ class IQ1MProcessorOptimized:
         # Log processing configuration
         self.logger.info("Processing configuration:")
         self.logger.info(f"  Radar: {self.process_radar}")
+        if self.process_radar:
+            self.logger.info(f"    - Use doppler: {self.radar_use_doppler}")
         self.logger.info(f"  Lidar: {self.process_lidar}")
         self.logger.info(f"  Camera: {self.process_camera}")
         if self.process_lidar:
@@ -507,6 +515,7 @@ class IQ1MProcessorOptimized:
                     self.process_camera,
                     self.lidar_max_depth,
                     self.lidar_output_size,
+                    self.radar_use_doppler,
                 )
             )
 
@@ -781,6 +790,13 @@ def main():
         default=None,
         metavar=("HEIGHT", "WIDTH"),
         help="Resize lidar depth to specified size (H W), e.g., --lidar-output-size 64 128",
+    )
+
+    # Radar options
+    parser.add_argument(
+        "--no-doppler",
+        action="store_true",
+        help="Skip doppler FFT in radar processing (use only first doppler frame)",
     )
 
     args = parser.parse_args()

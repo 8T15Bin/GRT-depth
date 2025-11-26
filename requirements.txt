@@ -1,0 +1,13 @@
+torch
+torchvision
+numpy
+scipy
+matplotlib
+tqdm
+wandb
+accelerate
+opencv-python
+pandas
+scikit-learn
+einops
+pyyaml

@@ -3,97 +3,12 @@ import torch
 from typing import Union
 
 
-def iqiq_to_iiqq(iqiq: np.ndarray) -> np.ndarray:
-    """Convert IQIQ data to IIQQ data.
-
-    This function interleaves IQIQ data into IIQQ format, which is the reverse
-    of the iqiq_from_iiqq function in generic.py.
-
-    Args:
-        iqiq: IQIQ data with shape (..., n, 2) where the last dimension is [I, Q]
-
-    Returns:
-        IIQQ data with shape (..., n*2) interleaved as I1,I2,Q1,Q2,I3,I4,Q3,Q4...
-    """
-    if iqiq.shape[-1] != 2:
-        raise ValueError(f"Expected last dimension to be 2 (I,Q), got {iqiq.shape[-1]}")
-
-    n = iqiq.shape[-2]
-    iiqq = np.zeros((*iqiq.shape[:-2], n * 2), dtype=iqiq.dtype)
-
-    # Interleave I and Q data: I1,I2,Q1,Q2,I3,I4,Q3,Q4...
-    iiqq[..., 0::4] = iqiq[..., 0::2, 0]  # I1, I3, I5, ...
-    iiqq[..., 1::4] = iqiq[..., 1::2, 0]  # I2, I4, I6, ...
-    iiqq[..., 2::4] = iqiq[..., 0::2, 1]  # Q1, Q3, Q5, ...
-    iiqq[..., 3::4] = iqiq[..., 1::2, 1]  # Q2, Q4, Q6, ...
-
-    return iiqq
-
-
-def iqiq_to_iq(iqiq: np.ndarray) -> np.ndarray:
-    """Convert IQIQ data to IQ data.
-
-    This function converts IQIQ data directly to complex IQ format.
-
-    Args:
-        iqiq: IQIQ data with shape (..., n, 2) where the last dimension is [I, Q]
-
-    Returns:
-        Complex IQ data with shape (..., n) as I + j*Q
-    """
-    if iqiq.shape[-1] != 2:
-        raise ValueError(f"Expected last dimension to be 2 (I,Q), got {iqiq.shape[-1]}")
-
-    # Convert to complex: I + j*Q
-    iq = iqiq[..., 0] + 1j * iqiq[..., 1]
-    return iq.astype(np.complex64)
-
-
-def iq_reorg(iq: np.ndarray, tx: int = 3, rx: int = 4) -> np.ndarray:
-    """Reorganize IQ data for AWR1843Boost MIMO virtual array.
-
-    This function reorganizes IQ data according to the AWR1843Boost antenna
-    configuration, creating a 2x8 virtual array from 3x4 TX-RX pairs.
-
-    Args:
-        iq: IQ data with shape (doppler, tx, rx, range)
-        tx: Number of TX antennas (default: 3 for AWR1843Boost)
-        rx: Number of RX antennas (default: 4 for AWR1843Boost)
-
-    Returns:
-        Reorganized IQ data with shape (doppler, elevation, azimuth, range)
-        where elevation=2 and azimuth=8
-    """
-    if iq.shape[-3] != tx or iq.shape[-2] != rx:
-        raise ValueError(
-            f"Expected (tx, rx)=({tx}, {rx}), got ({iq.shape[-3]}, {iq.shape[-2]})"
-        )
-
-    # Create MIMO virtual array for AWR1843Boost
-    # Pattern: 2x8 array with elevated middle elements
-    doppler = iq.shape[-4]
-    range_dim = iq.shape[-1]
-
-    mimo = np.zeros((doppler, 2, 8, range_dim), dtype=np.complex64)
-
-    # Map TX-RX pairs to virtual array positions
-    # TX1-RX (1-1,1-2,1-3,1-4) -> elevation=1, azimuth=0:4
-    mimo[:, 1, 0:4, :] = iq[:, 0, :, :]
-
-    # TX2-RX (2-1,2-2,2-3,2-4) -> elevation=0, azimuth=2:6 (elevated)
-    mimo[:, 0, 2:6, :] = iq[:, 1, :, :]
-
-    # TX3-RX (3-1,3-2,3-3,3-4) -> elevation=1, azimuth=4:8
-    mimo[:, 1, 4:8, :] = iq[:, 2, :, :]
-
-    return mimo
-
-
 def fft_iq(
     iq: np.ndarray,
     axes: Union[int, tuple] = -1,
     apply_window: bool = False,
     fft_size: int = None,
+    use_shift: bool = True,
 ) -> np.ndarray:
     """Apply FFT to IQ data.
 
@@ -102,6 +17,7 @@ def fft_iq(
         axes: Axes along which to compute FFT (default: last axis)
         apply_window: Whether to apply Hann window before FFT
         fft_size: Target size for FFT (zero-padding if larger than input)
+        use_shift: Whether to apply fftshift to center zero frequency (default: True)
 
     Returns:
         FFT of the IQ data
@@ -145,8 +61,9 @@ def fft_iq(
         for axis in axes:
             result = np.fft.fft(result, axis=axis)
 
-    # Apply fftshift to center zero frequency
-    result = np.fft.fftshift(result, axes=axes)
+    # Apply fftshift to center zero frequency (if requested)
+    if use_shift:
+        result = np.fft.fftshift(result, axes=axes)
 
     return result
 
@@ -155,7 +72,7 @@ def range_fft(
     iq: np.ndarray,
     apply_window: bool = False,
     fft_size: int = None,
-    shift: bool = True,
+    shift: bool = False,
 ) -> np.ndarray:
     """Apply FFT to the range dimension of IQ data.
 
@@ -163,12 +80,14 @@ def range_fft(
         iq: Complex IQ data with shape (..., range)
         apply_window: Whether to apply Hann window before FFT
         fft_size: Target size for FFT (zero-padding if larger than input)
-        shift: Whether to apply fftshift to center zero frequency
+        shift: Whether to apply fftshift to center zero frequency (default: False for range)
 
     Returns:
-        Range FFT of the IQ data
+        Range FFT of the IQ data (no fftshift applied by default for range)
     """
-    return fft_iq(iq, axes=-1, apply_window=apply_window, fft_size=fft_size)
+    return fft_iq(
+        iq, axes=-1, apply_window=apply_window, fft_size=fft_size, use_shift=shift
+    )
 
 
 def doppler_fft(
@@ -183,14 +102,20 @@ def doppler_fft(
         iq: Complex IQ data with shape (doppler, ...)
         apply_window: Whether to apply Hann window before FFT
         fft_size: Target size for FFT (zero-padding if larger than input)
-        shift: Whether to apply fftshift to center zero frequency
+        shift: Whether to apply fftshift to center zero frequency (default: True for doppler)
 
     Returns:
-        Doppler FFT of the IQ data
+        Doppler FFT of the IQ data (with fftshift applied by default)
     """
     # Find doppler axis (typically axis 0 in doppler, tx, rx, range format)
     doppler_axis = 0
-    return fft_iq(iq, axes=doppler_axis, apply_window=apply_window, fft_size=fft_size)
+    return fft_iq(
+        iq,
+        axes=doppler_axis,
+        apply_window=apply_window,
+        fft_size=fft_size,
+        use_shift=shift,
+    )
 
 
 def azimuth_fft(
@@ -205,14 +130,20 @@ def azimuth_fft(
         mimo: MIMO virtual array data with shape (..., elevation, azimuth, range)
         apply_window: Whether to apply Hann window before FFT
         fft_size: Target size for FFT (zero-padding if larger than input)
-        shift: Whether to apply fftshift to center zero frequency
+        shift: Whether to apply fftshift to center zero frequency (default: True for azimuth)
 
     Returns:
-        Azimuth FFT of the MIMO data
+        Azimuth FFT of the MIMO data (with fftshift applied by default)
     """
     # Azimuth is typically the second-to-last axis in MIMO data
     azimuth_axis = -2
-    return fft_iq(mimo, axes=azimuth_axis, apply_window=apply_window, fft_size=fft_size)
+    return fft_iq(
+        mimo,
+        axes=azimuth_axis,
+        apply_window=apply_window,
+        fft_size=fft_size,
+        use_shift=shift,
+    )
 
 
 def elevation_fft(
@@ -227,15 +158,19 @@ def elevation_fft(
         mimo: MIMO virtual array data with shape (..., elevation, azimuth, range)
         apply_window: Whether to apply Hann window before FFT
         fft_size: Target size for FFT (zero-padding if larger than input)
-        shift: Whether to apply fftshift to center zero frequency
+        shift: Whether to apply fftshift to center zero frequency (default: True for elevation)
 
     Returns:
-        Elevation FFT of the MIMO data
+        Elevation FFT of the MIMO data (with fftshift applied by default)
     """
     # Elevation is typically the third-to-last axis in MIMO data
     elevation_axis = -3
     return fft_iq(
-        mimo, axes=elevation_axis, apply_window=apply_window, fft_size=fft_size
+        mimo,
+        axes=elevation_axis,
+        apply_window=apply_window,
+        fft_size=fft_size,
+        use_shift=shift,
     )
 
 
@@ -243,6 +178,7 @@ def range_doppler_fft(
     iq: np.ndarray,
     window: dict[str, bool] = None,
     size: dict[str, int] = None,
+    use_doppler: bool = True,
 ) -> np.ndarray:
     """Apply FFT to both range and doppler dimensions.
 
@@ -252,28 +188,77 @@ def range_doppler_fft(
         iq: Complex IQ data with shape (doppler, tx, rx, range)
         window: Dictionary specifying windowing for 'range' and 'doppler' axes
         size: Dictionary specifying FFT sizes for 'range' and 'doppler' axes
+        use_doppler: If False, only use the first doppler frame and skip doppler FFT,
+                     keeping the doppler axis with size 1. Shape becomes (1, tx, rx, range)
 
     Returns:
-        Range-doppler spectrum
+        Range-doppler spectrum if use_doppler=True, shape (doppler, tx, rx, range)
+        Range-only spectrum if use_doppler=False, shape (1, tx, rx, range)
     """
     if window is None:
         window = {"range": False, "doppler": False}
     if size is None:
         size = {}
 
+    # If not using doppler, take only first frame along doppler axis and keep dimension
+    if not use_doppler:
+        result = iq[0:1, ...].copy()  # Keep dimension by using 0:1 instead of 0
+        # Apply range FFT only (no shift for range)
+        if window.get("range", False):
+            result = fft_iq(
+                result,
+                axes=-1,
+                apply_window=True,
+                fft_size=size.get("range"),
+                use_shift=False,
+            )
+        else:
+            result = fft_iq(
+                result,
+                axes=-1,
+                apply_window=False,
+                fft_size=size.get("range"),
+                use_shift=False,
+            )
+        return result
+
+    # Standard doppler + range processing
     result = iq.copy()
 
-    # Apply windowing if specified
+    # Apply range FFT (no shift for range)
     if window.get("range", False):
-        result = fft_iq(result, axes=-1, apply_window=True, fft_size=size.get("range"))
-    else:
-        result = fft_iq(result, axes=-1, apply_window=False, fft_size=size.get("range"))
-
-    if window.get("doppler", False):
-        result = fft_iq(result, axes=0, apply_window=True, fft_size=size.get("doppler"))
+        result = fft_iq(
+            result,
+            axes=-1,
+            apply_window=True,
+            fft_size=size.get("range"),
+            use_shift=False,
+        )
     else:
         result = fft_iq(
-            result, axes=0, apply_window=False, fft_size=size.get("doppler")
+            result,
+            axes=-1,
+            apply_window=False,
+            fft_size=size.get("range"),
+            use_shift=False,
+        )
+
+    # Apply doppler FFT (with shift for doppler)
+    if window.get("doppler", False):
+        result = fft_iq(
+            result,
+            axes=0,
+            apply_window=True,
+            fft_size=size.get("doppler"),
+            use_shift=True,
+        )
+    else:
+        result = fft_iq(
+            result,
+            axes=0,
+            apply_window=False,
+            fft_size=size.get("doppler"),
+            use_shift=True,
         )
 
     return result
@@ -303,21 +288,40 @@ def elevation_azimuth_fft(
 
     result = mimo.copy()
 
-    # Apply windowing if specified
+    # Apply elevation FFT (with shift)
     if window.get("elevation", False):
         result = fft_iq(
-            result, axes=1, apply_window=True, fft_size=size.get("elevation")
+            result,
+            axes=1,
+            apply_window=True,
+            fft_size=size.get("elevation"),
+            use_shift=True,
         )
     else:
         result = fft_iq(
-            result, axes=1, apply_window=False, fft_size=size.get("elevation")
+            result,
+            axes=1,
+            apply_window=False,
+            fft_size=size.get("elevation"),
+            use_shift=True,
         )
 
+    # Apply azimuth FFT (with shift)
     if window.get("azimuth", False):
-        result = fft_iq(result, axes=2, apply_window=True, fft_size=size.get("azimuth"))
+        result = fft_iq(
+            result,
+            axes=2,
+            apply_window=True,
+            fft_size=size.get("azimuth"),
+            use_shift=True,
+        )
     else:
         result = fft_iq(
-            result, axes=2, apply_window=False, fft_size=size.get("azimuth")
+            result,
+            axes=2,
+            apply_window=False,
+            fft_size=size.get("azimuth"),
+            use_shift=True,
         )
 
     return result
@@ -327,6 +331,7 @@ def complete_radar_processing(
     iq: np.ndarray,
     window: dict[str, bool] = None,
     size: dict[str, int] = None,
+    use_doppler: bool = True,
 ) -> np.ndarray:
     """Complete radar processing pipeline: IQ -> Range-Doppler -> MIMO -> Elevation-Azimuth.
 
@@ -336,9 +341,11 @@ def complete_radar_processing(
         iq: Complex IQ data with shape (doppler, tx, rx, range)
         window: Dictionary specifying windowing for each axis
         size: Dictionary specifying FFT sizes for each axis
+        use_doppler: If False, only use the first doppler frame and skip doppler FFT
 
     Returns:
-        Complete radar spectrum with shape (doppler, elevation, azimuth, range)
+        Complete radar spectrum with shape (doppler, elevation, azimuth, range) if use_doppler=True
+        Complete radar spectrum with shape (1, elevation, azimuth, range) if use_doppler=False
     """
     if window is None:
         window = {
@@ -350,8 +357,8 @@ def complete_radar_processing(
     if size is None:
         size = {}
 
-    # Step 1: Range-Doppler processing
-    rd_spectrum = range_doppler_fft(iq, window, size)
+    # Step 1: Range-Doppler processing (or range-only if use_doppler=False)
+    rd_spectrum = range_doppler_fft(iq, window, size, use_doppler=use_doppler)
 
     # Step 2: MIMO virtual array reorganization
     mimo_array = iq_reorg(rd_spectrum)
@@ -367,11 +374,12 @@ def process_radar_spectrum(
     window: dict[str, bool] = None,
     size: dict[str, int] = None,
     verbose: bool = False,
+    use_doppler: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Process radar spectrum from IIQQ data to amplitude and phase.
 
     This function implements the complete radar processing pipeline:
-    1. Uninterleave IIQQ data to IQIQ then convert to IQ (complex data)
+    1. Convert IIQQ data directly to IQ (complex data: I + 1j*Q)
     2. Reorganize for MIMO virtual array
     3. Apply range, doppler, azimuth, elevation FFT
     4. Return amplitude and phase of the FFT results
@@ -381,10 +389,12 @@ def process_radar_spectrum(
         window: Dictionary specifying windowing for each axis
         size: Dictionary specifying FFT sizes for each axis
         verbose: Whether to print dtype information after each step
+        use_doppler: If False, only use the first doppler frame and skip doppler FFT
 
     Returns:
         Tuple of (amplitude, phase) where:
-        - amplitude: Magnitude spectrum with shape (..., doppler, elevation, azimuth, range)
+        - amplitude: Magnitude spectrum with shape (..., doppler, elevation, azimuth, range) if use_doppler=True
+                     or shape (..., 1, elevation, azimuth, range) if use_doppler=False
         - phase: Phase spectrum in radians with same shape as amplitude
     """
     if window is None:
@@ -400,24 +410,20 @@ def process_radar_spectrum(
     if verbose:
         print(f"Input IIQQ - Shape: {iiqq.shape}, Dtype: {iiqq.dtype}")
 
-    # Step 1: Uninterleave IIQQ data to IQIQ then convert to IQ (complex data)
-    # Convert IIQQ to IQIQ format
-    n_samples = iiqq.shape[-1] // 2
-    iqiq = np.zeros((*iiqq.shape[:-1], n_samples, 2), dtype=iiqq.dtype)
-    iqiq[..., 0::2, 0] = iiqq[..., 0::4]  # I1, I3, I5, ...
-    iqiq[..., 1::2, 0] = iiqq[..., 1::4]  # I2, I4, I6, ...
-    iqiq[..., 0::2, 1] = iiqq[..., 2::4]  # Q1, Q3, Q5, ...
-    iqiq[..., 1::2, 1] = iiqq[..., 3::4]  # Q2, Q4, Q6, ...
+    # Step 1: Convert IIQQ data directly to IQ (complex data)
+    # IIQQ format: Q[0] | Q[1] | I[0] | I[1] | Q[2] | Q[3] | I[2] | I[3] | ...
+    # Output: I + 1j*Q
+    shape = (*iiqq.shape[:-1], iiqq.shape[-1] // 2)
+    iq_complex = np.zeros(shape, dtype=np.complex64)
+    iq_complex[..., 0::2] = (
+        iiqq[..., 2::4] + 1j * iiqq[..., 0::4]
+    )  # I[0] + 1j*Q[0], I[2] + 1j*Q[2], ...
+    iq_complex[..., 1::2] = (
+        iiqq[..., 3::4] + 1j * iiqq[..., 1::4]
+    )  # I[1] + 1j*Q[1], I[3] + 1j*Q[3], ...
 
     if verbose:
-        print(f"After IIQQ->IQIQ - Shape: {iqiq.shape}, Dtype: {iqiq.dtype}")
-
-    # Convert IQIQ to complex IQ
-    iq_complex = iqiq[..., 0] + 1j * iqiq[..., 1]
-    iq_complex = iq_complex.astype(np.complex64)
-
-    if verbose:
-        print(f"After IQIQ->IQ - Shape: {iq_complex.shape}, Dtype: {iq_complex.dtype}")
+        print(f"After IIQQ->IQ - Shape: {iq_complex.shape}, Dtype: {iq_complex.dtype}")
 
     # Reshape to expected format: (doppler, tx, rx, range)
     # Assuming standard radar data format without batch dimension
@@ -472,7 +478,9 @@ def process_radar_spectrum(
 
     # Step 3: Apply range, doppler, azimuth, elevation FFT
     # Use the complete radar processing pipeline
-    final_spectrum = complete_radar_processing(iq_reshaped, window, size)
+    final_spectrum = complete_radar_processing(
+        iq_reshaped, window, size, use_doppler=use_doppler
+    )
 
     if verbose:
         print(

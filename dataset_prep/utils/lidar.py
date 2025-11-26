@@ -270,9 +270,9 @@ def process_lidar_depth_image(
     # Apply FOV filter
     azimuth = azimuth[fov_mask]
     elevation = elevation[fov_mask]
-    depth_values = x[
+    depth_values = front_ranges[
         fov_mask
-    ]  # Use X coordinate as depth (distance along viewing direction)
+    ]  # Use actual distance from point to origin (0,0,0)
 
     if len(azimuth) == 0:
         result = np.zeros((height, width), dtype=np.float32)
